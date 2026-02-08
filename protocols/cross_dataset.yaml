@@ -1,0 +1,56 @@
+name: cross_dataset
+type: cross_dataset
+
+train_domain: oxford
+test_domain: mulran
+
+prepare:
+  oxford:
+    data_root: data/oxford_raw
+    sequences: [2015-08-14-14-54-57]
+    pose_file_relpath: poses.csv
+    pose_format: csv
+    timestamp_col: timestamp
+    x_col: x
+    y_col: y
+    z_col: z
+    scan_relpath: pointclouds
+    scan_ext: [".bin", ".pcd", ".ply"]
+    db_stride: 10
+    q_stride: 10
+    split_seed: 42
+
+  mulran:
+    data_root: data/mulran_raw
+    sequences: [KAIST01]
+    pose_file_relpath: global_pose.csv
+    pose_format: csv
+    timestamp_col: timestamp
+    x_col: x
+    y_col: y
+    z_col: z
+    scan_relpath: Ouster
+    scan_ext: [".bin", ".pcd", ".ply"]
+    db_stride: 10
+    q_stride: 10
+    split_seed: 42
+
+paths:
+  db_manifest: data/mulran/manifest_db.json
+  q_manifest: data/mulran/manifest_q.json
+
+descriptors:
+  db: runs/descriptors/mulran_db_desc.npy
+  q: runs/descriptors/mulran_q_desc.npy
+
+retrieval:
+  metric: cosine
+  positives_radius_m: 25.0
+  use_dim: xy
+  topk: 25
+  batch_size: 1024
+  compute_map: true
+
+metrics:
+  required: [recall@1, recall@1%]
+  optional: [mAP]

@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+
+# Local virtual env
+.venv/
+venv/
+
+# Generated dataset manifests and local raw data
+/data/oxford/
+/data/mulran/
+/data/oxford_raw/
+/data/mulran_raw/
+
+# Evaluation outputs
+/runs/
+/assets/failures/*.png
+/assets/failures/summary.csv
+/assets/failures/summary.json
+
+# Temporary files
+*.log
+*.tmp

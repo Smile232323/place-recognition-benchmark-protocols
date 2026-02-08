@@ -7,6 +7,12 @@
 - 支持 Oxford + MulRan 两个数据集 adapter
 - 接入 MinkLoc3D / TransLoc3D / CASSPR 三个 baseline 的“只推理”接口
 
+## 项目背景与动机
+
+在点云地点识别（Place Recognition）领域，过去几年涌现出大量方法并取得了显著进展。然而，由于不同工作在数据划分、正样本定义、描述子提取流程、距离度量与评估指标上的设置差异，现有结果往往缺乏可比性，限制了该方向的系统性发展。为此，我们构建了 **PlaceForge**，一个面向点云地点识别的统一评测基准与协议框架。当前版本支持 Oxford 与 MulRan 两个数据集适配器，提供 **cross-dataset** 与 **cross-distance** 两类协议，统一描述子评估接口，并接入 MinkLoc3D、TransLoc3D 与 CASSPR 的“仅推理”评测流程。
+
+PlaceForge 通过统一 manifest、position-based positives 构建规则、以及标准化 evaluator（Recall@1、Recall@1%、可选 mAP）实现可复现与公平比较。基于该框架，我们可系统分析关键技术因素（如距离度量、正样本半径、密度分桶设定）对性能与鲁棒性的影响，并结合失败案例切片（稀疏场景、别名匹配、动态干扰）定位现有方法的薄弱环节。我们期望 PlaceForge 成为点云地点识别研究中的基础设施，促进统一报告、可靠复现与后续方法创新。
+
 > 当前状态：
 > - evaluator / positives / protocol runner 可运行
 > - Oxford / MulRan adapter 为最小可用版本（读取 pose + 生成 manifest）

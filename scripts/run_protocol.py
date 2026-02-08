@@ -9,6 +9,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import argparse
+from time import perf_counter
 from typing import Any
 
 import numpy as np
@@ -27,6 +28,10 @@ from bench.manifest import (
     manifest_pos,
 )
 from bench.positives import build_positives
+
+
+def _elapsed_ms(start_time: float) -> float:
+    return float((perf_counter() - start_time) * 1000.0)
 
 
 def _load_protocol(path: str) -> tuple[str, dict[str, Any]]:
@@ -119,23 +124,87 @@ def _bucketize(samples, bucketing_cfg: dict[str, Any]) -> list[str]:
     return labels
 
 
+def _extract_manifest_float_field(samples, field: str, split_name: str) -> np.ndarray:
+    values: list[float] = []
+    for idx, sample in enumerate(samples):
+        raw = sample.extra.get(field)
+        if raw is None and hasattr(sample, field):
+            raw = getattr(sample, field)
+        if raw is None:
+            raise ValueError(
+                f"Yaw filter requires field '{field}' in {split_name} manifest. "
+                f"Missing at sample index={idx}, id={sample.id}"
+            )
+        try:
+            values.append(float(raw))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Field '{field}' in {split_name} manifest must be numeric. "
+                f"Got {raw!r} at sample index={idx}, id={sample.id}"
+            ) from exc
+    return np.asarray(values, dtype=np.float64)
+
+
+def _resolve_yaw_filter(
+    retrieval_cfg: dict[str, Any],
+    db_samples,
+    q_samples,
+) -> tuple[np.ndarray | None, np.ndarray | None, float | None, str, str | None, str | None]:
+    yaw_cfg = retrieval_cfg.get("yaw", {})
+
+    if isinstance(yaw_cfg, dict) and yaw_cfg:
+        enabled = bool(yaw_cfg.get("enabled", False))
+        if not enabled:
+            return None, None, None, "deg", None, None
+        max_diff = yaw_cfg.get("max_diff_deg", yaw_cfg.get("max_yaw_diff_deg"))
+        if max_diff is None:
+            raise ValueError("retrieval.yaw.max_diff_deg (or max_yaw_diff_deg) is required")
+        q_field = str(yaw_cfg.get("q_field", "yaw"))
+        db_field = str(yaw_cfg.get("db_field", "yaw"))
+        yaw_unit = str(yaw_cfg.get("unit", yaw_cfg.get("yaw_unit", "deg")))
+    else:
+        max_diff = retrieval_cfg.get("max_yaw_diff_deg")
+        if max_diff is None:
+            return None, None, None, "deg", None, None
+        q_field = str(retrieval_cfg.get("q_yaw_field", "yaw"))
+        db_field = str(retrieval_cfg.get("db_yaw_field", "yaw"))
+        yaw_unit = str(retrieval_cfg.get("yaw_unit", "deg"))
+
+    q_yaw = _extract_manifest_float_field(q_samples, q_field, split_name="query")
+    db_yaw = _extract_manifest_float_field(db_samples, db_field, split_name="database")
+    return q_yaw, db_yaw, float(max_diff), yaw_unit, q_field, db_field
+
+
 def _evaluate(
     db_desc: np.ndarray,
     q_desc: np.ndarray,
-    db_pos: np.ndarray,
-    q_pos: np.ndarray,
-    db_ids: list[str],
-    q_ids: list[str],
+    db_samples,
+    q_samples,
     retrieval_cfg: dict[str, Any],
 ) -> dict[str, Any]:
+    db_pos = manifest_pos(db_samples)
+    q_pos = manifest_pos(q_samples)
+    db_ids = manifest_ids(db_samples)
+    q_ids = manifest_ids(q_samples)
+
+    q_yaw, db_yaw, max_yaw_diff_deg, yaw_unit, q_field, db_field = _resolve_yaw_filter(
+        retrieval_cfg=retrieval_cfg,
+        db_samples=db_samples,
+        q_samples=q_samples,
+    )
+
     positives = build_positives(
         q_pos=q_pos,
         db_pos=db_pos,
         radius_m=float(retrieval_cfg.get("positives_radius_m", 25.0)),
         use_dim=str(retrieval_cfg.get("use_dim", "xy")),
+        q_yaw=q_yaw,
+        db_yaw=db_yaw,
+        max_yaw_diff_deg=max_yaw_diff_deg,
+        yaw_unit=yaw_unit,
     )
 
-    return evaluate_place_recognition(
+    out = evaluate_place_recognition(
         db_desc=db_desc,
         q_desc=q_desc,
         db_pos=db_pos,
@@ -149,10 +218,23 @@ def _evaluate(
         compute_map=bool(retrieval_cfg.get("compute_map", True)),
     )
 
+    if max_yaw_diff_deg is not None:
+        out["yaw_filter"] = {
+            "enabled": True,
+            "max_yaw_diff_deg": float(max_yaw_diff_deg),
+            "yaw_unit": yaw_unit,
+            "q_field": q_field,
+            "db_field": db_field,
+        }
+
+    return out
+
 
 def _run_cross_dataset(name: str, cfg: dict[str, Any], run_dir: Path, force_prepare: bool) -> dict[str, Any]:
     _ = str(cfg.get("train_domain", ""))
     test_domain = str(cfg["test_domain"])
+    timings_ms: dict[str, float] = {}
+    total_start = perf_counter()
 
     prepare_cfg_all = cfg.get("prepare", {})
     if test_domain not in prepare_cfg_all:
@@ -161,17 +243,23 @@ def _run_cross_dataset(name: str, cfg: dict[str, Any], run_dir: Path, force_prep
     paths_cfg = cfg.get("paths", {})
     db_manifest = paths_cfg.get("db_manifest", f"data/{test_domain}/manifest_db.json")
     q_manifest = paths_cfg.get("q_manifest", f"data/{test_domain}/manifest_q.json")
+
+    prepare_start = perf_counter()
     try:
         _prepare_domain(test_domain, prepare_cfg_all[test_domain], db_manifest, q_manifest, force_prepare)
     except Exception as exc:
+        timings_ms["prepare"] = _elapsed_ms(prepare_start)
+        timings_ms["total"] = _elapsed_ms(total_start)
         status = {
             "status": "skipped_prepare_failed",
             "protocol": name,
             "type": "cross_dataset",
             "error": str(exc),
+            "runtime_ms": timings_ms,
         }
         save_json(run_dir / "metrics.json", status)
         return status
+    timings_ms["prepare"] = _elapsed_ms(prepare_start)
 
     desc_cfg = cfg.get("descriptors", {})
     db_desc_path = desc_cfg.get("db")
@@ -180,15 +268,18 @@ def _run_cross_dataset(name: str, cfg: dict[str, Any], run_dir: Path, force_prep
         raise ValueError("descriptors.db and descriptors.q are required")
 
     if not Path(db_desc_path).exists() or not Path(q_desc_path).exists():
+        timings_ms["total"] = _elapsed_ms(total_start)
         status = {
             "status": "skipped_missing_descriptors",
             "missing": {"db": str(db_desc_path), "q": str(q_desc_path)},
             "protocol": name,
             "type": "cross_dataset",
+            "runtime_ms": timings_ms,
         }
         save_json(run_dir / "metrics.json", status)
         return status
 
+    load_start = perf_counter()
     db_samples = load_manifest(db_manifest)
     q_samples = load_manifest(q_manifest)
     db_desc = np.load(db_desc_path).astype(np.float32)
@@ -197,42 +288,55 @@ def _run_cross_dataset(name: str, cfg: dict[str, Any], run_dir: Path, force_prep
         raise ValueError("db_desc rows do not match db manifest")
     if q_desc.shape[0] != len(q_samples):
         raise ValueError("q_desc rows do not match q manifest")
+    timings_ms["load_inputs"] = _elapsed_ms(load_start)
 
+    eval_start = perf_counter()
     metrics = _evaluate(
         db_desc=db_desc,
         q_desc=q_desc,
-        db_pos=manifest_pos(db_samples),
-        q_pos=manifest_pos(q_samples),
-        db_ids=manifest_ids(db_samples),
-        q_ids=manifest_ids(q_samples),
+        db_samples=db_samples,
+        q_samples=q_samples,
         retrieval_cfg=cfg.get("retrieval", {}),
     )
+    timings_ms["evaluate"] = _elapsed_ms(eval_start)
+    timings_ms["total"] = _elapsed_ms(total_start)
+
     metrics["protocol"] = name
     metrics["type"] = "cross_dataset"
     metrics["test_domain"] = test_domain
+    metrics["runtime_ms"] = timings_ms
     save_json(run_dir / "metrics.json", metrics)
     return metrics
 
 
 def _run_cross_distance(name: str, cfg: dict[str, Any], run_dir: Path, force_prepare: bool) -> dict[str, Any]:
     domain = str(cfg["domain"])
+    timings_ms: dict[str, float] = {}
+    total_start = perf_counter()
+
     prepare_cfg_all = cfg.get("prepare", {})
     prep_cfg = prepare_cfg_all[domain] if domain in prepare_cfg_all else prepare_cfg_all
 
     paths_cfg = cfg.get("paths", {})
     db_manifest = paths_cfg.get("db_manifest", f"data/{domain}/manifest_db.json")
     q_manifest = paths_cfg.get("q_manifest", f"data/{domain}/manifest_q.json")
+
+    prepare_start = perf_counter()
     try:
         _prepare_domain(domain, prep_cfg, db_manifest, q_manifest, force_prepare)
     except Exception as exc:
+        timings_ms["prepare"] = _elapsed_ms(prepare_start)
+        timings_ms["total"] = _elapsed_ms(total_start)
         status = {
             "status": "skipped_prepare_failed",
             "protocol": name,
             "type": "cross_distance",
             "error": str(exc),
+            "runtime_ms": timings_ms,
         }
         save_json(run_dir / "metrics.json", status)
         return status
+    timings_ms["prepare"] = _elapsed_ms(prepare_start)
 
     desc_cfg = cfg.get("descriptors", {})
     db_desc_path = desc_cfg.get("db")
@@ -241,15 +345,18 @@ def _run_cross_distance(name: str, cfg: dict[str, Any], run_dir: Path, force_pre
         raise ValueError("descriptors.db and descriptors.q are required")
 
     if not Path(db_desc_path).exists() or not Path(q_desc_path).exists():
+        timings_ms["total"] = _elapsed_ms(total_start)
         status = {
             "status": "skipped_missing_descriptors",
             "missing": {"db": str(db_desc_path), "q": str(q_desc_path)},
             "protocol": name,
             "type": "cross_distance",
+            "runtime_ms": timings_ms,
         }
         save_json(run_dir / "metrics.json", status)
         return status
 
+    load_start = perf_counter()
     db_samples = load_manifest(db_manifest)
     q_samples = load_manifest(q_manifest)
     db_desc_all = np.load(db_desc_path).astype(np.float32)
@@ -258,7 +365,9 @@ def _run_cross_distance(name: str, cfg: dict[str, Any], run_dir: Path, force_pre
         raise ValueError("db_desc rows do not match db manifest")
     if q_desc_all.shape[0] != len(q_samples):
         raise ValueError("q_desc rows do not match q manifest")
+    timings_ms["load_inputs"] = _elapsed_ms(load_start)
 
+    bucket_start = perf_counter()
     bucketing_cfg = cfg.get("bucketing", {})
     db_bucket_labels = _bucketize(db_samples, bucketing_cfg)
     q_bucket_labels = _bucketize(q_samples, bucketing_cfg)
@@ -268,8 +377,10 @@ def _run_cross_distance(name: str, cfg: dict[str, Any], run_dir: Path, force_pre
 
     db_keep = [idx for idx, label in enumerate(db_bucket_labels) if label in train_buckets]
     q_keep = [idx for idx, label in enumerate(q_bucket_labels) if label in test_buckets]
+    timings_ms["bucket_filter"] = _elapsed_ms(bucket_start)
 
     if len(db_keep) == 0 or len(q_keep) == 0:
+        timings_ms["total"] = _elapsed_ms(total_start)
         status = {
             "status": "skipped_empty_bucket_split",
             "protocol": name,
@@ -285,6 +396,7 @@ def _run_cross_distance(name: str, cfg: dict[str, Any], run_dir: Path, force_pre
                 "No samples left after bucketing. Add 'npoints' or explicit 'bucket' field "
                 "to manifests, or adjust bucketing thresholds/lists."
             ),
+            "runtime_ms": timings_ms,
         }
         save_json(run_dir / "metrics.json", status)
         return status
@@ -294,15 +406,17 @@ def _run_cross_distance(name: str, cfg: dict[str, Any], run_dir: Path, force_pre
     db_desc = db_desc_all[db_keep]
     q_desc = q_desc_all[q_keep]
 
+    eval_start = perf_counter()
     metrics = _evaluate(
         db_desc=db_desc,
         q_desc=q_desc,
-        db_pos=manifest_pos(db_samples_sub),
-        q_pos=manifest_pos(q_samples_sub),
-        db_ids=manifest_ids(db_samples_sub),
-        q_ids=manifest_ids(q_samples_sub),
+        db_samples=db_samples_sub,
+        q_samples=q_samples_sub,
         retrieval_cfg=cfg.get("retrieval", {}),
     )
+    timings_ms["evaluate"] = _elapsed_ms(eval_start)
+    timings_ms["total"] = _elapsed_ms(total_start)
+
     metrics["protocol"] = name
     metrics["type"] = "cross_distance"
     metrics["domain"] = domain
@@ -310,6 +424,7 @@ def _run_cross_distance(name: str, cfg: dict[str, Any], run_dir: Path, force_pre
     metrics["q_buckets"] = sorted(test_buckets)
     metrics["num_db_after_bucket"] = len(db_samples_sub)
     metrics["num_q_after_bucket"] = len(q_samples_sub)
+    metrics["runtime_ms"] = timings_ms
     save_json(run_dir / "metrics.json", metrics)
     return metrics
 
@@ -351,6 +466,11 @@ def main() -> None:
         print(f"[protocol] recall@1%={out['recall@1%']:.6f}")
         if "mAP" in out:
             print(f"[protocol] mAP={out['mAP']:.6f}")
+
+    runtime_ms = out.get("runtime_ms", {})
+    if isinstance(runtime_ms, dict) and "total" in runtime_ms:
+        print(f"[protocol] runtime_total_ms={float(runtime_ms['total']):.3f}")
+
     print(f"[protocol] metrics saved: {run_dir / 'metrics.json'}")
 
 

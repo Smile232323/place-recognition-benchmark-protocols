@@ -26,6 +26,22 @@ def parse_args() -> argparse.Namespace:
     dim_group.add_argument("--use_xy", action="store_true", help="Use XY distance (default)")
     dim_group.add_argument("--use_xyz", action="store_true", help="Use XYZ distance")
 
+    parser.add_argument("--q_yaw", type=Path, default=None, help="Optional q_yaw.npy")
+    parser.add_argument("--db_yaw", type=Path, default=None, help="Optional db_yaw.npy")
+    parser.add_argument(
+        "--max_yaw_diff_deg",
+        type=float,
+        default=None,
+        help="Optional yaw threshold in degrees (requires --q_yaw/--db_yaw)",
+    )
+    parser.add_argument(
+        "--yaw_unit",
+        type=str,
+        default="deg",
+        choices=["deg", "rad"],
+        help="Yaw unit of --q_yaw and --db_yaw",
+    )
+
     parser.add_argument(
         "--out",
         type=Path,
@@ -41,6 +57,9 @@ def main() -> None:
     q_pos = np.load(args.q_pos).astype(np.float64, copy=False)
     db_pos = np.load(args.db_pos).astype(np.float64, copy=False)
 
+    q_yaw = np.load(args.q_yaw).astype(np.float64, copy=False) if args.q_yaw is not None else None
+    db_yaw = np.load(args.db_yaw).astype(np.float64, copy=False) if args.db_yaw is not None else None
+
     use_dim = "xyz" if args.use_xyz else "xy"
 
     positives = build_positives(
@@ -48,6 +67,10 @@ def main() -> None:
         db_pos=db_pos,
         radius_m=args.radius_m,
         use_dim=use_dim,
+        q_yaw=q_yaw,
+        db_yaw=db_yaw,
+        max_yaw_diff_deg=args.max_yaw_diff_deg,
+        yaw_unit=args.yaw_unit,
     )
 
     save_json(args.out, positives)

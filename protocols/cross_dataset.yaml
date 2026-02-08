@@ -47,6 +47,12 @@ retrieval:
   metric: cosine
   positives_radius_m: 25.0
   use_dim: xy
+  yaw:
+    enabled: false
+    q_field: yaw
+    db_field: yaw
+    max_diff_deg: 45.0
+    unit: deg
   topk: 25
   batch_size: 1024
   compute_map: true

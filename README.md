@@ -218,7 +218,7 @@ Top-k 使用矩阵乘法 + `argpartition` 快速检索。
 
 接口：
 
-- `build_positives(q_pos, db_pos, radius_m, use_dim='xy'|'xyz') -> list[list[int]]`
+- `build_positives(q_pos, db_pos, radius_m, use_dim='xy'|'xyz', q_yaw=None, db_yaw=None, max_yaw_diff_deg=None) -> list[list[int]]`
 
 CLI：`scripts/build_positives.py`
 
@@ -231,7 +231,24 @@ python3 scripts/build_positives.py \
   --out positives.json
 ```
 
+若需要加 yaw 约束：
+
+```bash
+python3 scripts/build_positives.py \
+  --q_pos q_pos.npy \
+  --db_pos db_pos.npy \
+  --q_yaw q_yaw.npy \
+  --db_yaw db_yaw.npy \
+  --max_yaw_diff_deg 45 \
+  --yaw_unit deg \
+  --radius_m 25 \
+  --use_xy \
+  --out positives.json
+```
+
 默认半径建议：**25m**（可按协议修改）。
+
+可选角度约束（yaw）：当提供 `q_yaw/db_yaw` 且设置 `max_yaw_diff_deg` 后，positives 会同时满足距离与角度阈值。
 
 ---
 
@@ -243,7 +260,7 @@ python3 scripts/build_positives.py \
 
 - `train_domain` / `test_domain`
 - prepare 配置（按 domain）
-- positives 半径、xy/xyz
+- positives 半径、xy/xyz，以及可选 yaw 角度约束（`max_yaw_diff_deg`）
 - metric（cosine/l2）、topk
 - descriptor 路径
 
@@ -279,7 +296,7 @@ Oxford / MulRan adapter 现在都支持：
 1. 读取 YAML
 2. 若 manifest 不存在，调用对应 adapter prepare
 3. 若 descriptors 存在，执行 evaluator
-4. 输出 `runs/<protocol_name>/metrics.json`
+4. 输出 `runs/<protocol_name>/metrics.json`（包含分阶段运行耗时 `runtime_ms`）
 
 当数据路径/descriptor 缺失时，会将跳过状态与错误信息写入 `metrics.json`。
 
@@ -577,6 +594,7 @@ runs/<run_name>/
 - `one_percent_k`
 - `recall@1`, `recall@1%`
 - `mAP`（可选）
+- `runtime_ms`（`prepare/load_inputs/bucket_filter/evaluate/total`，按协议类型出现）
 - `per_query`（topk 详细结果）
 
 ---
